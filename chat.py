@@ -4,9 +4,10 @@ from dotenv import load_dotenv
 from twitchio.ext import commands
 import generate
 import print as printer_script
+import subprocess
 from PIL import Image
 
-ANIMATED_EMOTES = True
+ANIMATED_EMOTES = False
 CACHE_DIR = 'cache'
 
 load_dotenv()
@@ -38,10 +39,9 @@ def download_image(url, filename):
     return None
 
 def load_assets(channel_id):
-    print("Loading assets...")
     headers = {'Client-ID': CLIENT_ID, 'Authorization': f"Bearer {TOKEN.replace('oauth:', '')}"}
 
-    # 1. Badges
+    #Badges
     for url in ['https://api.twitch.tv/helix/chat/badges/global', f'https://api.twitch.tv/helix/chat/badges?broadcaster_id={channel_id}']:
         try:
             r = http.get(url, headers=headers)
@@ -52,7 +52,7 @@ def load_assets(channel_id):
                         badge_map[f"{set_id}/{v['id']}"] = v['image_url_2x']
         except: pass
 
-    # 2. 7TV
+    #7TV
     try:
         r = http.get(f"https://7tv.io/v3/users/twitch/{channel_id}")
         if r.status_code == 200:
@@ -60,7 +60,7 @@ def load_assets(channel_id):
                 emote_map[e['name']] = {'url': f"https:{e['data']['host']['url']}/2x.webp", 'filename': f"7tv_{e['id']}.webp"}
     except: pass
 
-    # 3. BTTV
+    #BTTV
     try:
         r = http.get(f"https://api.betterttv.net/3/cached/users/twitch/{channel_id}")
         if r.status_code == 200:
@@ -69,7 +69,7 @@ def load_assets(channel_id):
                 emote_map[e['code']] = {'url': f"https://cdn.betterttv.net/emote/{e['id']}/2x", 'filename': f"bttv_{e['id']}.png"}
     except: pass
 
-    # 4. FFZ
+    #FFZ
     try:
         r = http.get(f"https://api.frankerfacez.com/v1/room/id/{channel_id}")
         if r.status_code == 200:
@@ -92,27 +92,58 @@ class Bot(commands.Bot):
             users = await self.fetch_users(names=[CHANNEL_NAME])
             if users: load_assets(users[0].id)
         except Exception as e: print(f"Setup Error: {e}")
-        print('Ready to print!')
+        print('Ready')
 
     async def event_message(self, message):
         if message.echo: return
         
         # 1. Badges
         badge_files = []
-        if message.tags and 'badges' in message.tags:
+        if message.tags and message.tags.get('badges'):
             b_data = message.tags['badges']
             if isinstance(b_data, str): 
                 b_data = {k:v for k,v in [b.split('/') for b in b_data.split(',')]}
-            for k, v in b_data.items():
-                key = f"{k}/{v}"
-                if key in badge_map:
-                    path = download_image(badge_map[key], f"badge_{k}_{v}.png")
-                    if path: badge_files.append(path)
+            
+            if isinstance(b_data, dict):
+                for k, v in b_data.items():
+                    key = f"{k}/{v}"
+                    if key in badge_map:
+                        path = download_image(badge_map[key], f"badge_{k}_{v}.png")
+                        if path: badge_files.append(path)
 
-        # 2. Message Parsing
+        # 2. Parse Twitch native emotes from message tags
+        word_to_twitch_emote = {}
+        if message.tags and 'emotes' in message.tags and message.tags['emotes']:
+            try:
+                #"emoteid:start-end,start-end/emoteid2:start-end"
+                for emote_data in message.tags['emotes'].split('/'):
+                    emote_id, positions = emote_data.split(':')
+                    for pos in positions.split(','):
+                        start, end = map(int, pos.split('-'))
+                        emote_text = message.content[start:end+1]
+                        word_to_twitch_emote[emote_text] = emote_id
+            except Exception as e:
+                print(f"[WARN] Failed to parse Twitch emotes: {e}")
+
+        # 3. Message Parsing
         content_parts = []
         for word in message.content.split():
-            if word in emote_map:
+            #twitch native emote
+            if word in word_to_twitch_emote:
+                emote_id = word_to_twitch_emote[word]
+                url = f"https://static-cdn.jtvnw.net/emoticons/v2/{emote_id}/default/dark/2.0"
+                path = download_image(url, f"twitch_{emote_id}.png")
+                if path:
+                    try:
+                        with Image.open(path) as img:
+                            img.seek(0)
+                            content_parts.append({'type': 'image', 'path': path, 'width': img.width, 'height': img.height})
+                    except: 
+                        content_parts.append(word)
+                else: 
+                    content_parts.append(word)
+            #third-party emotes
+            elif word in emote_map:
                 e = emote_map[word]
                 path = download_image(e['url'], e['filename'])
                 if path:
@@ -122,11 +153,12 @@ class Bot(commands.Bot):
                             content_parts.append({'type': 'image', 'path': path, 'width': img.width, 'height': img.height})
                     except: content_parts.append(word)
                 else: content_parts.append(word)
-            else: content_parts.append(word)
+            else: 
+                content_parts.append(word)
 
         print(f"[CHAT] {message.author.name}: {message.content}")
 
-        # 3. Print
+        # 4. Print
         try:
             generate.create_ticket(
                 title=content_parts,
@@ -134,7 +166,7 @@ class Bot(commands.Bot):
                 badges=badge_files,
                 animate=ANIMATED_EMOTES
             )
-            #printer_script.print_ticket("preview.png")
+            subprocess.run(['python', 'print.py'])
         except Exception as e:
             print(f"[ERROR] {e}")
 
