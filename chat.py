@@ -6,9 +6,15 @@ import generate
 import print as printer_script
 import subprocess
 from PIL import Image
+import time
 
 ANIMATED_EMOTES = False
 CACHE_DIR = 'cache'
+
+ENABLE_COOLDOWN = False
+COOLDOWN_SECONDS = 10
+EXTENDED_COOLDOWN_SECONDS = 30
+EXTENDED_COOLDOWN_USERS = ['']
 
 load_dotenv()
 TOKEN = os.getenv('ACCESS_TOKEN')
@@ -23,6 +29,8 @@ if not os.path.exists(CACHE_DIR):
 emote_map = {}
 badge_map = {}
 http = requests.Session()
+
+user_last_message = {}
 
 def download_image(url, filename):
     path = os.path.join(CACHE_DIR, filename)
@@ -82,6 +90,28 @@ def load_assets(channel_id):
     
     print(f"Assets Loaded: {len(emote_map)} Emotes, {len(badge_map)} Badges")
 
+def check_cooldown(username):
+    current_time = time.time()
+    username_lower = username.lower()
+    
+    is_extended_user = username_lower in [u.lower() for u in EXTENDED_COOLDOWN_USERS]
+    
+    if is_extended_user:
+        cooldown_duration = EXTENDED_COOLDOWN_SECONDS
+    elif ENABLE_COOLDOWN:
+        cooldown_duration = COOLDOWN_SECONDS
+    else:
+        return False, 0
+    
+    if username_lower in user_last_message:
+        time_since_last = current_time - user_last_message[username_lower]
+        if time_since_last < cooldown_duration:
+            remaining = cooldown_duration - time_since_last
+            return True, remaining
+    
+    user_last_message[username_lower] = current_time
+    return False, 0
+
 class Bot(commands.Bot):
     def __init__(self):
         super().__init__(token=TOKEN, prefix='!', initial_channels=[CHANNEL_NAME])
@@ -96,6 +126,52 @@ class Bot(commands.Bot):
 
     async def event_message(self, message):
         if message.echo: return
+
+        # Toggle command
+        if message.author.name.lower() == 'phasmik':
+            content = message.content.strip()
+            parts = content.split()
+            
+            if content.lower().startswith('!cooldown'):
+                global ENABLE_COOLDOWN, COOLDOWN_SECONDS
+                
+                if len(parts) > 1:
+                    try:
+                        new_duration = int(parts[1])
+                        if new_duration > 0:
+                            COOLDOWN_SECONDS = new_duration
+                            print(f"[COMMAND] Cooldown duration set to {COOLDOWN_SECONDS}s by {message.author.name}")
+                    except ValueError:
+                        print(f"[COMMAND] Invalid cooldown duration (must be a number)")
+                else:
+                    ENABLE_COOLDOWN = not ENABLE_COOLDOWN
+                    status = "ENABLED" if ENABLE_COOLDOWN else "DISABLED"
+                    print(f"[COMMAND] Cooldown {status} by {message.author.name}")
+                
+                return
+            
+            elif content.lower().startswith('!add') and len(parts) > 1:
+                global EXTENDED_COOLDOWN_USERS
+                username_to_add = parts[1].lower()
+                if username_to_add not in [u.lower() for u in EXTENDED_COOLDOWN_USERS]:
+                    EXTENDED_COOLDOWN_USERS.append(parts[1])
+                    print(f"[COMMAND] Added '{parts[1]}' to extended cooldown list by {message.author.name}")                
+                return
+            
+            elif content.lower().startswith('!remove') and len(parts) > 1:
+                username_to_remove = parts[1].lower()
+                original_list = EXTENDED_COOLDOWN_USERS.copy()
+                EXTENDED_COOLDOWN_USERS = [u for u in EXTENDED_COOLDOWN_USERS if u.lower() != username_to_remove]
+                
+                if len(EXTENDED_COOLDOWN_USERS) < len(original_list):
+                    print(f"[COMMAND] Removed '{parts[1]}' from extended cooldown list by {message.author.name}")   
+                return
+        
+        # Check cooldown
+        on_cooldown, remaining = check_cooldown(message.author.name)
+        if on_cooldown:
+            print(f"[COOLDOWN] {message.author.name} must wait {remaining:.1f}s")
+            return
         
         # 1. Badges
         badge_files = []
